@@ -2,7 +2,9 @@
 <div class="not-found">404</div>
 
 <div class="main">
-  <img src="quinn_digging.mp4" alt="Even Quinn can't find the page you are looking for.">
+  {{- /* A video, not an <img>: only Safari plays an mp4 in an <img>. The URL
+         is absolute because a 404 is served at whatever path was asked for. */}}
+  <video src="{{ "quinn_digging.mp4" | absURL }}" autoplay loop muted playsinline aria-label="Even Quinn can't find the page you are looking for."></video>
   Quinn has been searching everywhere, but couldn't find the page you are looking for.
 </div>
 {{- end }}{{/* end main */ -}}

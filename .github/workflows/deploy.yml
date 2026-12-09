@@ -1,41 +1,69 @@
-name: Deploy to CapRover
+# push to master       -> verify -> build, deploy to CapRover app `www`, confirm live
+# pull request         -> verify only (Dependabot's PRs merge on that)
+# workflow_dispatch    -> same as a push, but deploys only from master
+name: Deploy
 
 on:
   push:
-    branches:
-      - master  # Adjust if your default branch is named differently
-  workflow_dispatch:
+    branches: [master]
+  pull_request:
+  workflow_dispatch: # started by dependabot-merge.yml after it merges
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  deploy:
+  verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: true  # Fetch Hugo themes (true OR recursive)
-          fetch-depth: 1    # Fetch all history for .GitInfo and .Lastmod
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/verify.mjs
 
-      - name: Setup Hugo
-        uses: peaceiris/actions-hugo@v3
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          hugo-version: 'latest'
-      
-      - name: Build
-        run: hugo --minify
-    
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '20'
+          node-version: 24
+      - run: node scripts/verify.mjs
 
-      - name: Install CapRover CLI
-        run: npm install -g caprover
+      # The image is built from exactly these files. `caprover deploy -b`
+      # would ship the git tree instead, which is how a stale committed
+      # public/ stayed live until 2026-12.
+      - run: tar -cf site.tar captain-definition Dockerfile nginx.conf public
 
       - name: Deploy to CapRover
+        env:
+          CAPROVER_URL: https://captain.timpanini.com
+          CAPROVER_APP: ${{ secrets.CAPROVER_APP }}
+          # CAPROVER_PASSWORD is the old name of the same app token.
+          CAPROVER_APP_TOKEN: ${{ secrets.CAPROVER_APP_TOKEN || secrets.CAPROVER_PASSWORD }}
+        # Exact CLI version, token only as an env var, stdin closed: with a
+        # value missing the CLI prompts, crashes and still exits 0.
         run: |
-          caprover deploy \
-            --caproverUrl "${{ secrets.CAPROVER_SERVER }}" \
-            --appToken "${{ secrets.CAPROVER_PASSWORD }}" \
-            --appName "${{ secrets.CAPROVER_APP }}" \
-            --branch master
+          if [ -z "$CAPROVER_APP" ] || [ -z "$CAPROVER_APP_TOKEN" ]; then
+            echo "::error::Set the CAPROVER_APP and CAPROVER_APP_TOKEN repository secrets"
+            exit 1
+          fi
+          npx --yes caprover@2.4.4 deploy -u "$CAPROVER_URL" -a "$CAPROVER_APP" -t site.tar < /dev/null
+
+      # The CLI can report success without deploying, and CapRover keeps the
+      # old container when a new image fails. /version.json is the check.
+      - name: Confirm the new build is live
+        run: node scripts/live.mjs --wait

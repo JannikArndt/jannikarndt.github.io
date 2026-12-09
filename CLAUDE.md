@@ -21,17 +21,18 @@ The owner is a former Scala/backend engineer (MOIA, airfocus) who now teaches yo
 
 | Layer | Technology |
 |-------|-----------|
-| Static site generator | Hugo (version: `latest` in CI) |
+| Static site generator | Hugo extended, pinned in `scripts/install-hugo.sh` (installed to `.bin/hugo`) |
 | Theme | PaperMod — forked at github.com/JannikArndt/hugo-PaperMod, installed as git submodule |
-| Deployment | GitHub Actions → CapRover CLI → Docker/Nginx on jannikarndt.de |
-| Container | `nginx:alpine` — serves `/usr/share/nginx/html` on port 80 |
+| Deployment | GitHub Actions builds `public/` → tarball → CapRover CLI → Docker/Nginx, CapRover app `www` |
+| Container | `nginx:1-alpine` pinned by digest, `nginx.conf` (gzip, cache headers, HSTS, relative redirects), healthcheck on `/version.json` |
 | CapRover config | `captain-definition` (schema v2) in repo root |
 | Domain | jannikarndt.de (base URL: `https://www.jannikarndt.de/`) |
 
 **Key config files:**
 - `config.yaml` — main Hugo config (base URL, theme, params, social icons, menu)
 - `.github/workflows/deploy.yml` — CI/CD pipeline (triggers on push to `master`)
-- `Dockerfile` — Docker image definition
+- `Dockerfile`, `nginx.conf` — the image
+- `scripts/` — `verify.mjs`, `live.mjs`, `buildid.mjs`, `install-hugo.sh` (the ship loop below)
 - `captain-definition` — CapRover deployment config
 
 **Theme submodule:**
@@ -99,7 +100,7 @@ Rest of post.
 ```
 
 3. Images: place in the same directory or a subdirectory, reference with relative paths.
-4. Preview locally: `hugo serve`
+4. Preview locally: `.bin/hugo serve` (after `sh scripts/install-hugo.sh`)
 5. Deploy: push to `master` branch. GitHub Actions handles the rest.
 
 **Notes:**
@@ -285,9 +286,9 @@ Things that are known to be outdated, wrong, or worth addressing. Work through t
 
 | # | Issue | File |
 |---|-------|------|
-| 13 | `rawhtml` shortcode used in SwiftUI charts post but not defined in `layouts/shortcodes/` | `2021/08/Comparing Charts in SwiftUI.md` |
-| 14 | 404 page video `quinn_digging.mp4` — verify path is served correctly | `layouts/404.html` |
-| 15 | Minification disabled in config (`minifyOutput: false`) — consider enabling | `config.yaml` |
+| 13 | ~~`rawhtml` shortcode~~ ✓ defined by the theme (`themes/PaperMod/layouts/shortcodes/rawhtml.html`) | `2021/08/Comparing Charts in SwiftUI.md` |
+| 14 | ~~404 page video~~ ✓ a `<video>` with an absolute URL (an mp4 in `<img>` plays only in Safari) | `layouts/404.html` |
+| 15 | ~~Minification~~ ✓ the build runs `hugo --minify`, which overrides `minifyOutput: false` | `scripts/verify.mjs` |
 
 ### Content Gaps / Opportunities
 
@@ -324,20 +325,37 @@ Current state in `config.yaml`:
 
 ## Deployment Notes
 
-Pushes to `master` trigger the GitHub Actions workflow (`.github/workflows/deploy.yml`):
-1. Checkout with submodules (`submodules: true` in checkout action)
-2. Hugo build: `hugo --minify`
-3. Node.js 20 setup
-4. CapRover CLI install + deploy (uses secrets: `CAPROVER_SERVER`, `CAPROVER_PASSWORD`, `CAPROVER_APP`)
+**Ship loop:** `node scripts/verify.mjs` (installs the pinned Hugo, builds
+`public/`, stamps `public/version.json`; last line `VERIFY: PASS`) → push
+`master` → CI verifies, builds again, deploys → `node scripts/live.mjs --wait`
+says `LIVE: <build>`. Needs Node 24.
+
+`.github/workflows/deploy.yml` (push to `master`; pull requests verify only):
+1. Checkout with submodules, `node scripts/verify.mjs`.
+2. `tar` of `captain-definition`, `Dockerfile`, `nginx.conf` and `public/`.
+3. `caprover@2.4.4 deploy -t site.tar` to `https://captain.timpanini.com`,
+   secrets `CAPROVER_APP` and `CAPROVER_APP_TOKEN` (the old name
+   `CAPROVER_PASSWORD` is still read as a fallback).
+4. Polls `https://www.jannikarndt.de/version.json` until it serves this
+   build; the deploy is not done before that.
+
+- **`public/` is never committed.** The deploy used to ship the git tree
+  (`caprover deploy -b master`), so a `public/` committed in June 2025 stayed
+  live through every later edit until December 2026.
+- Build id (`scripts/buildid.mjs`): a hash over `public/` and the image files,
+  so a docs-only push deploys the same id.
+- Dependabot: weekly action pins and nginx digest, merged and deployed by
+  `.github/workflows/dependabot-merge.yml`. Hugo and the theme move by hand.
+- `jannikarndt.de` → `www` is CapRover's "redirect domain" setting on the app.
 
 **Local dev:**
 ```bash
 git submodule update --init --recursive
-hugo serve
+sh scripts/install-hugo.sh && .bin/hugo serve
 ```
 The site runs at http://localhost:1313.
 
-**Branch policy:** Develop on feature branches. Merge to `master` to deploy.
+**Branch policy:** Work on `master`, or on a branch merged to `master`; a push to `master` deploys.
 
 ---
 

@@ -1,2 +1,7 @@
 .hugo_build.lock
 .idea
+# Built by scripts/verify.mjs (CI builds and ships it; never committed)
+/public/
+/resources/
+/.bin/
+/site.tar

@@ -1,0 +1,33 @@
+# Dependabot's pull requests merge themselves once the build passes, then
+# deploy. A merge made with the workflow token does not trigger push
+# workflows, so the deploy is started explicitly. Majors are ignored in
+# dependabot.yml.
+name: Dependabot
+
+on: pull_request
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/verify.mjs
+      - name: Merge and deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr merge "$PR_URL" --squash --delete-branch
+          gh workflow run deploy.yml --ref master -R "$GITHUB_REPOSITORY"
